@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx as a database/sql driver.
 
 	"github.com/W7SP/Job-Processor-API/internal/job"
+
+	_ "net/http/pprof" // Registers /debug/pprof/* handlers on http.DefaultServeMux.
 )
 
 func main() {
@@ -88,6 +91,11 @@ func main() {
 	r.Get("/jobs", app.getAllJobsHandler)
 	r.Get("/jobs/{id}", app.getJobHandler)
 
+	// Route for leak
+	r.Get("/debug/leak", leakHandler)
+	// Route for CPU leak
+	r.Get("/debug/cpu", cpuHandler)
+
 	server := &http.Server{
 		Addr:              ":8080",
 		Handler:           r,
@@ -96,6 +104,21 @@ func main() {
 
 	// ListenAndServe blocks, so run it separately while main waits for a signal.
 	// Buffering lets the server report its result even while main is shutting down.
+
+	// pprof on a separate, localhost-only port. It exposes internals of the
+	// process, so it must never be on the public port 8080.
+	go func() {
+		slog.Info("pprof listening", "addr", "localhost:6060")
+		if err := http.ListenAndServe("localhost:6060", nil); err != nil {
+			slog.Error("pprof server stopped", "error", err)
+		}
+		//	Passing nil as the handler means “use http.DefaultServeMux”,
+		//	which is where the blank import registered the pprof routes.
+		//	The main server uses a chi router, not the default mux,
+		//	so the import alone wouldn’t expose anything on 8080.
+		//	That’s why a second server is needed.
+	}()
+
 	serverErr := make(chan error, 1)
 	go func() {
 		slog.Info("starting server", "addr", server.Addr)
@@ -207,4 +230,36 @@ func (app *application) getAllJobsHandler(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(jobs)
+}
+
+// DELIBERATE LEAK for the pprof exercise. Remove when done.
+var (
+	leakMu sync.Mutex
+	leaked [][]byte
+)
+
+// leakHandler: Creates a memory leak (accumulation of memory that only gets more and more) to learn how to use pprof
+func leakHandler(w http.ResponseWriter, r *http.Request) {
+	b := make([]byte, 1<<20) // 1 MiB
+	for i := range b {
+		b[i] = 1 // touch every byte so the OS really commits the memory
+	}
+
+	leakMu.Lock() // requests run in parallel goroutines; protect the shared slice
+	leaked = append(leaked, b)
+	n := len(leaked)
+	leakMu.Unlock()
+
+	slog.Info("leaked memory", "total_mib", n)
+	w.Write([]byte("leaked\n"))
+}
+
+// cpuHandler: Creates a  for the CPU profiling exercise.
+func cpuHandler(w http.ResponseWriter, r *http.Request) {
+	sum := 0
+	for i := 0; i < 200_000_000; i++ {
+		sum += i % 7
+	}
+	slog.Info("cpu work done", "sum", sum) // using sum keeps the compiler from skipping the loop
+	w.Write([]byte("done\n"))
 }
