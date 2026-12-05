@@ -18,6 +18,8 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx as a database/sql driver.
 
 	"github.com/W7SP/Job-Processor-API/internal/job"
+
+	_ "net/http/pprof" // Registers /debug/pprof/* handlers on http.DefaultServeMux.
 )
 
 func main() {
@@ -97,6 +99,12 @@ func main() {
 	// ListenAndServe blocks, so run it separately while main waits for a signal.
 	// Buffering lets the server report its result even while main is shutting down.
 	serverErr := make(chan error, 1)
+	go func() {
+		slog.Info("pprof listening", "addr", "localhost:6060")
+		if err := http.ListenAndServe("localhost:6060", nil); err != nil {
+			slog.Error("pprof server stopped", "error", err)
+		}
+	}()
 	go func() {
 		slog.Info("starting server", "addr", server.Addr)
 		serverErr <- server.ListenAndServe()

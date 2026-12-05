@@ -9,6 +9,22 @@ services:
       POSTGRES_DB: jobs_db
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro   # NEW
+    healthcheck:                                      # NEW
+      test: ["CMD-SHELL", "pg_isready -U postgres -d jobs_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  api:                                                # NEW (whole service)
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: postgres://postgres:pass123@postgres:5432/jobs_db?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   postgres_data:
